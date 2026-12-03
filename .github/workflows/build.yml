@@ -15,6 +15,11 @@ on:
         type: choice
         options: [all, r8s, x1s, y2s, z3s, c2s, c1s]
         default: all
+      FILESYSTEM:
+        description: Filesystem of the ROM images
+        type: choice
+        options: [erofs, ext4, f2fs]
+        default: erofs
       SOURCE_REF:
         description: Full ROM source commit SHA (required outside DEBUG and for r8s)
         type: string
@@ -69,12 +74,22 @@ jobs:
           OTA_MODEL: ${{ inputs.OTA_MODEL }}
           OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
           TARGET: ${{ inputs.TARGET }}
+          FILESYSTEM: ${{ inputs.FILESYSTEM }}
           DEBUG: ${{ inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
           BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
         run: |
           if [[ -z "$OTA_LINK" ]]; then
             echo '::error::OTA_LINK is required when building a ROM.'
+            exit 1
+          fi
+          case "$FILESYSTEM" in
+            erofs|ext4|f2fs) ;;
+            *) echo '::error::Select erofs, ext4 or f2fs.'; exit 1 ;;
+          esac
+          if [[ "$FILESYSTEM" != erofs &&
+                ( -n "$OTA_MODEL" || "$VERIFY_OTA_BASE" == true || "$BUILD_OTA_BASE" == true ) ]]; then
+            echo '::error::The managed OTA workflow currently requires EROFS.'
             exit 1
           fi
           if [[ -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
@@ -206,6 +221,12 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      - name: Prepare Android F2FS host tools
+        if: inputs.FILESYSTEM == 'f2fs'
+        run: |
+          sudo apt-get install -y autoconf automake libtool uuid-dev libselinux1-dev liblz4-dev android-libcutils-dev
+          bash scripts/build-f2fs-tools.sh "$GITHUB_WORKSPACE/out/tools/f2fs"
+
       - name: Add kernel build swap
         if: ${{ !inputs.VERIFY_OTA_BASE }}
         shell: bash
@@ -298,6 +319,7 @@ jobs:
         if: ${{ inputs.OTA_MODEL == '' && !inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
+          FILESYSTEM: ${{ inputs.FILESYSTEM }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
         run: |
           flags=(-z -k)
@@ -307,8 +329,8 @@ jobs:
             flags+=(-d)
           fi
 
-          echo "Running: ./build.sh ${{ matrix.target }} erofs ${flags[*]}"
-          ./build.sh "${{ matrix.target }}" erofs "${flags[@]}"
+          echo "Running: ./build.sh ${{ matrix.target }} $FILESYSTEM ${flags[*]}"
+          ./build.sh "${{ matrix.target }}" "$FILESYSTEM" "${flags[@]}"
 
       - name: Build and encrypt the unsigned recovery OTA
         if: inputs.OTA_MODEL != ''
